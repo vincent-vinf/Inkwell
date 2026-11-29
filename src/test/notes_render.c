@@ -9,7 +9,7 @@
 static unsigned sample(const char *source, int *ink_height) {
     note_md_doc doc;
     assert(!note_md_layout(&doc, source, strlen(source), W - 2 * MARGIN,
-                           H - READ_Y - READ_BOTTOM, reader_measure, 0));
+                           H - READ_Y - READ_BOTTOM, md_reader_measure, 0));
     assert(doc.nlines == 1);
     fill(0, 0, W, H, WHITE);
     draw_markdown_page(&doc, 0);
@@ -30,7 +30,7 @@ static int check_table_padding(void) {
     const char source[] = "| 国 |\n| --- |\n| 国 |\n";
     note_md_doc doc;
     if (note_md_layout(&doc, source, strlen(source), W - 2 * MARGIN,
-                       H - READ_Y - READ_BOTTOM, reader_measure, 0)) return 0;
+                       H - READ_Y - READ_BOTTOM, md_reader_measure, 0)) return 0;
     fill(0, 0, W, H, WHITE);
     draw_markdown_page(&doc, 0);
     int ok = doc.nlines == 2;
@@ -66,15 +66,15 @@ int main(int argc, char **argv) {
     W = 1072; H = 1448; PITCH = 1088; /* compatible with tools/fbshot.py */
     fb = malloc(PITCH * H);
     if (!fb || fonts_load()) return 2;
-    reader_type han_face = reader_type_for(0x4e2d, 40, 0);
-    reader_type han_bold_face = reader_type_for(0x4e2d, 40, NOTE_MD_BOLD);
-    if (han_face.kind == READER_LATIN || han_bold_face.kind == READER_LATIN) return 2;
+    md_reader_type han_face = md_reader_face(0x4e2d, 40, 0);
+    md_reader_type han_bold_face = md_reader_face(0x4e2d, 40, NOTE_MD_BOLD);
+    if (han_face.kind == MD_READER_LATIN || han_bold_face.kind == MD_READER_LATIN) return 2;
     printf("Han faces: %s / %s\n", han_face.face->file, han_bold_face.face->file);
     char source[MAXTEXT];
     size_t len;
     if (note_read(argv[1], source, sizeof source, &len)) return 2;
     note_md_doc doc;
-    assert(!note_md_layout(&doc, source, len, W - 2 * MARGIN, H - READ_Y - READ_BOTTOM, reader_measure, 0));
+    assert(!note_md_layout(&doc, source, len, W - 2 * MARGIN, H - READ_Y - READ_BOTTOM, md_reader_measure, 0));
     int en_h, bold_en_h, han_h, bold_han_h;
     unsigned en = sample("The quick brown fox", &en_h);
     unsigned en_bold = sample("**The quick brown fox**", &bold_en_h);

@@ -1,7 +1,7 @@
 /* Plain text and Markdown files in /mnt/us/notes. Only the editor writes
  * files; the Markdown reader and unsaved preview share the same layout. */
 #include "ui.h"
-#include "note_markdown.h"
+#include "markdown_reader.h"
 #include "note_file.h"
 #include <dirent.h>
 #include <sys/stat.h>
@@ -214,87 +214,6 @@ static void autosave(draft *d, int idle) {
 #define READ_BOTTOM 132
 
 enum { READER_BACK, READER_EDIT, READER_POWER };
-static font f_note_cjk_medium = {.file = "NotoSansSC-Medium.otf"};
-static font f_note_cjk_bold = {.file = "NotoSansSC-Bold.otf"};
-static font f_note_cjk_legacy = {.file = "NotoSansSC.ttf"};
-
-enum { READER_LATIN, READER_CJK_STATIC, READER_CJK_LEGACY };
-typedef struct { font *face; int px, kind; } reader_type;
-
-static reader_type reader_type_for(unsigned cp, int px, unsigned style) {
-    font *face = use(style & NOTE_MD_MONO ? &f_mono : style & NOTE_MD_ITALIC ? &f_serif_italic :
-                     style & NOTE_MD_BOLD ? &f_ui_bold : &f_ui);
-    if (cp >= 0x2e80 && !stbtt_FindGlyphIndex(&face->info, cp)) {
-        /* Keep the current visual size, but use the actual Medium/Bold
-         * outlines so Chinese doesn't get a synthetic gray fringe. */
-        int cjk_px = (px * 125 + 50) / 100;
-        font *fixed = use(style & NOTE_MD_BOLD ? &f_note_cjk_bold : &f_note_cjk_medium);
-        if (stbtt_FindGlyphIndex(&fixed->info, cp)) return (reader_type){fixed, cjk_px, READER_CJK_STATIC};
-        font *legacy = use(&f_note_cjk_legacy);
-        if (stbtt_FindGlyphIndex(&legacy->info, cp)) return (reader_type){legacy, cjk_px, READER_CJK_LEGACY};
-    }
-    return (reader_type){face, px, READER_LATIN};
-}
-
-static int reader_measure(unsigned cp, int px, unsigned style, void *ctx) {
-    (void)ctx;
-    reader_type t = reader_type_for(cp, px, style);
-    /* Layout must not rasterize the entire document just to find its pages. */
-    int adv, lsb;
-    stbtt_GetCodepointHMetrics(&t.face->info, cp, &adv, &lsb);
-    return (int)(adv * stbtt_ScaleForPixelHeight(&t.face->info, t.px) + 0.5f);
-}
-
-static int glyph_mask(const glyph *g, int x, int y) {
-    return x >= 0 && x < g->w && y >= 0 && y < g->h ? g->bm[y * g->w + x] : 0;
-}
-
-/* Mask expansion for legacy Thin fallback and Latin bold italic only.
- * Static Chinese Medium and Bold already have the right outlines. */
-static void draw_reader_weight(const glyph *g, int x, int baseline, int horizontal, int vertical) {
-    if (!g->w || !g->h) return;
-    for (int j = -1; j <= g->h; j++) {
-        int yy = baseline + g->oy + j;
-        if (yy < 0 || yy >= H) continue;
-        for (int i = -1; i <= g->w; i++) {
-            int xx = x + g->ox + i;
-            if (xx < 0 || xx >= W) continue;
-            int a = glyph_mask(g, i, j);
-            int l = glyph_mask(g, i - 1, j), r = glyph_mask(g, i + 1, j);
-            int u = glyph_mask(g, i, j - 1), d = glyph_mask(g, i, j + 1);
-            int h = (l > r ? l : r) * horizontal / 255;
-            int v = (u > d ? u : d) * vertical / 255;
-            if (h > a) a = h;
-            if (v > a) a = v;
-            if (a) {
-                unsigned char *dst = fb + yy * PITCH + xx;
-                *dst = (unsigned char)(*dst * (255 - a) / 255);
-            }
-        }
-    }
-}
-
-static int table_baseline(const note_md_line *l, int head) {
-    unsigned cp = 0x56fd; /* 国: a representative full-height Han glyph. */
-    unsigned style = head ? NOTE_MD_BOLD : 0;
-    reader_type t = reader_type_for(cp, l->px, style);
-    int shift = t.kind != READER_LATIN;
-    if (!shift) { cp = 'H'; t = reader_type_for(cp, l->px, style); }
-    const glyph *g = glyph_get(t.face, t.px, cp);
-    /* Keep a shared baseline across cells, but center the ink rather than
-     * the font's ascent, which includes unused space below most glyphs. */
-    return (l->height - g->h) / 2 - g->oy - shift;
-}
-
-static void draw_table_box(const note_md_line *l) {
-    int x = MARGIN + l->box_x, y = READ_Y + l->y, w = l->box_width, h = l->height;
-    if (l->decoration & NOTE_MD_TABLE_HEAD) fill(x, y, w, h, 0xE8);
-    fill(x, y, 1, h, 0x70);
-    fill(x + w - 1, y, 1, h, 0x70);
-    if (l->decoration & NOTE_MD_TABLE_TOP) fill(x, y, w, 1, 0x70);
-    if (l->decoration & NOTE_MD_TABLE_BOTTOM) fill(x, y + h - 1, w, 1, 0x70);
-    if (l->decoration & NOTE_MD_QUOTE) fill(x - 21, y, 4, h, 0x60);
-}
 
 static void draw_markdown_page(const note_md_doc *doc, int page) {
     size_t lo = 0, hi = doc->nlines;
@@ -304,53 +223,15 @@ static void draw_markdown_page(const note_md_doc *doc, int page) {
         else hi = mid;
     }
     size_t end = lo;
-    /* Paint table backgrounds first: centered text can cross strip edges. */
-    for (; end < doc->nlines && doc->lines[end].page == page; end++)
-        if (doc->lines[end].decoration & NOTE_MD_TABLE) draw_table_box(&doc->lines[end]);
-    int table_base[2] = {-1, -1};
-    for (; lo < end; lo++) {
-        const note_md_line *l = &doc->lines[lo];
-        int x = MARGIN + l->x, y = READ_Y + l->y, right = W - MARGIN;
-        if (l->decoration & NOTE_MD_RULE) { fill(x, y + 11, right - x, 2, 0x60); continue; }
-        if (l->decoration & NOTE_MD_CODE) fill(x - 8, y, right - x + 8, l->height, 0xEB);
-        int in_table = l->decoration & NOTE_MD_TABLE, baseline;
-        if (in_table) {
-            if (!l->count) continue;
-            int head = !!(l->decoration & NOTE_MD_TABLE_HEAD);
-            if (table_base[head] < 0) table_base[head] = table_baseline(l, head);
-            y += l->text_dy;
-            baseline = y + table_base[head];
-        } else {
-            if (l->decoration & NOTE_MD_QUOTE) fill(x - 21, y, 4, l->height, 0x60);
-            baseline = y + 4 + font_ascent(&f_ui, l->px);
-        }
-        for (size_t i = l->first; i < l->first + l->count; i++) {
-            note_md_cell c = doc->cells[i];
-            reader_type t = reader_type_for(c.cp, l->px, c.style);
-            const glyph *g = glyph_get(t.face, t.px, c.cp);
-            if ((c.style & NOTE_MD_MONO) && !(l->decoration & NOTE_MD_CODE)) {
-                int inset = in_table ? 3 : 1;
-                fill(x, y + inset, c.advance, l->height - 2 * inset, 0xEB);
-            }
-            if (t.kind == READER_CJK_STATIC)
-                draw_glyph(g, x, baseline + 1, BLACK);
-            else if (t.kind == READER_CJK_LEGACY) {
-                int bold = c.style & NOTE_MD_BOLD;
-                draw_reader_weight(g, x, baseline + 1, bold ? 220 : 144, bold ? 208 : 128);
-            } else if ((c.style & (NOTE_MD_BOLD | NOTE_MD_ITALIC | NOTE_MD_MONO)) == (NOTE_MD_BOLD | NOTE_MD_ITALIC))
-                draw_reader_weight(g, x, baseline, 128, 88);
-            else
-                draw_glyph(g, x, baseline, BLACK);
-            if (c.style & NOTE_MD_LINK) fill(x, baseline + 4, c.advance, 2, 0x60);
-            x += c.advance;
-        }
-    }
+    while (end < doc->nlines && doc->lines[end].page == page) end++;
+    const md_reader_run run = {.first = lo, .end = end, .dy = READ_Y};
+    md_reader_draw(doc, MARGIN, W - MARGIN, &run, 1);
 }
 
 static int read_markdown(const char *source, size_t len, draft *editing) {
     int preview = editing != 0;
     note_md_doc doc;
-    int failed = note_md_layout(&doc, source, len, W - 2 * MARGIN, H - READ_Y - READ_BOTTOM, reader_measure, 0);
+    int failed = note_md_layout(&doc, source, len, W - 2 * MARGIN, H - READ_Y - READ_BOTTOM, md_reader_measure, 0);
     int can_edit = !preview && len < MAXTEXT && !memchr(source, 0, len);
     rect edit_btn = {W - MARGIN - 164, 40, can_edit ? 164 : 0, 80};
     int result = READER_BACK;
