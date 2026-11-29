@@ -54,6 +54,9 @@ fi
 chmod 700 "$S/root" "$S/root/.ssh"
 chmod 1777 "$S/tmp"
 cp fonts/*.ttf "$S/usr/share/fonts/inkwell/"
+for f in NotoSansSC-Medium.otf NotoSansSC-Bold.otf OFL-NotoSansSC-static.txt; do
+    if [ -f "fonts/$f" ]; then cp "fonts/$f" "$S/usr/share/fonts/inkwell/"; fi
+done
 for p in home splash wifi settings notes sketch browser term books arxiv sshapp dashboard tap; do cp out/$p "$S/usr/local/bin/"; done
 if [ "${BUILD_LLM:-1}" = 1 ]; then
     for p in quill quill-code inkllm; do cp out/$p "$S/usr/local/bin/"; done

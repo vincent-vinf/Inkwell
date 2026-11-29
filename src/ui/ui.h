@@ -119,7 +119,7 @@ static void toast(const char *msg) {
 enum { K_NONE = 0, K_BACK = -1, K_ENTER = -2, K_SHIFT = -3, K_SYMBOLS = -4, K_SPACE = -5 };
 
 static const char *const kb_letters[4] = {"1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"};
-static const char *const kb_symbols[4] = {"1234567890", "!@#$%^&*()", "-_=+[]{};:", "'\",.?/\\|"};
+static const char *kb_symbols[4] = {"1234567890", "!@#$%^&*()", "-_=+[]{};:", "'\",.?/\\|"};
 static int kb_shift, kb_sym;
 static const char *kb_enter_label = "Done";
 

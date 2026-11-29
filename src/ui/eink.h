@@ -377,23 +377,27 @@ static int font_ascent(font *f, int px) {
     return (int)(asc * stbtt_ScaleForPixelHeight(&f->info, px) + 0.5f);
 }
 
+static void draw_glyph(const glyph *g, int pen, int base, unsigned char ink) {
+    for (int j = 0; j < g->h; j++) {
+        int yy = base + g->oy + j;
+        if (yy < 0 || yy >= H) continue;
+        const unsigned char *src = g->bm + j * g->w;
+        unsigned char *row = fb + yy * PITCH;
+        for (int i = 0; i < g->w; i++) {
+            int xx = pen + g->ox + i, a = src[i];
+            if (!a || xx < 0 || xx >= W) continue;
+            row[xx] = a == 255 ? ink : (unsigned char)(row[xx] + (ink - row[xx]) * a / 255);
+        }
+    }
+}
+
 /* Draws text with its top-left corner at (x, y), blending grey ink onto the
  * page. Returns the x where the text ends. */
 static int text(font *f, int px, int x, int y, const char *t, unsigned char ink) {
     int base = y + font_ascent(f, px), pen = x;
     while (*t) {
         const glyph *g = glyph_get(f, px, utf8_next(&t));
-        for (int j = 0; j < g->h; j++) {
-            int yy = base + g->oy + j;
-            if (yy < 0 || yy >= H) continue;
-            const unsigned char *src = g->bm + j * g->w;
-            unsigned char *row = fb + yy * PITCH;
-            for (int i = 0; i < g->w; i++) {
-                int xx = pen + g->ox + i, a = src[i];
-                if (!a || xx < 0 || xx >= W) continue;
-                row[xx] = a == 255 ? ink : (unsigned char)(row[xx] + (ink - row[xx]) * a / 255);
-            }
-        }
+        draw_glyph(g, pen, base, ink);
         pen += g->adv;
     }
     return pen;
