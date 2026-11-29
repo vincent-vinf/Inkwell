@@ -4,6 +4,19 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+enum { TABLE_COLS = 128, TABLE_MIN_WIDTH = 112, TABLE_COMPACT = 48, TABLE_PAD = 10, TABLE_PX = 34, TABLE_LINE = 48 };
+typedef struct { size_t first, end; MD_ALIGN align; } table_cell;
+typedef struct { size_t first, end; int column; } table_value;
+typedef struct {
+    int columns, band, left, width, column, in_cell, head, head_placed, head_height;
+    int preferred[TABLE_COLS], widths[TABLE_COLS];
+    table_cell header[TABLE_COLS], row[TABLE_COLS];
+    /* Retain only nonempty cells and one end marker per row. MD4C pads
+     * short input rows with empty cells, which can easily dominate memory. */
+    table_value *values;
+    size_t nvalues, valcap;
+} table_layout;
+
 /* The parser emits spans, not pre-wrapped strings. Measure each character
  * once, then break across span boundaries using the same glyphs we draw. */
 typedef struct {
@@ -12,6 +25,7 @@ typedef struct {
     int width, height, y, gap, quote, code, heading, depth, hanging;
     int strong, em, mono, link;
     struct { unsigned next; int ordered; } list[32];
+    table_layout table;
     note_md_measure measure;
     void *ctx;
 } layout;
@@ -25,7 +39,7 @@ static void *grow(void *p, size_t *cap, size_t size) {
 
 static int font_size(const layout *l) {
     static const int sizes[] = {40, 64, 55, 49, 45, 42, 40};
-    return l->code ? 34 : sizes[l->heading];
+    return l->table.in_cell ? TABLE_PX : l->code ? 34 : sizes[l->heading];
 }
 
 static int append(layout *l, unsigned cp) {
@@ -34,7 +48,7 @@ static int append(layout *l, unsigned cp) {
         if (!p) return -1;
         l->doc.cells = p;
     }
-    unsigned style = ((l->strong || l->heading) ? NOTE_MD_BOLD : 0) |
+    unsigned style = ((l->strong || l->heading || l->table.head) ? NOTE_MD_BOLD : 0) |
                      (l->em ? NOTE_MD_ITALIC : 0) | ((l->mono || l->code) ? NOTE_MD_MONO : 0) |
                      (l->link ? NOTE_MD_LINK : 0);
     int adv = cp == '\n' ? 0 : l->measure(cp, font_size(l), style, l->ctx);
@@ -42,17 +56,27 @@ static int append(layout *l, unsigned cp) {
     return 0;
 }
 
-static int add_line(layout *l, size_t first, size_t end, int x, int decoration) {
+static int record_line(layout *l, note_md_line line) {
     if (l->doc.nlines == l->linecap) {
         void *p = grow(l->doc.lines, &l->linecap, sizeof *l->doc.lines);
         if (!p) return -1;
         l->doc.lines = p;
     }
+    line.page = l->doc.pages - 1;
+    line.y = l->y;
+    l->doc.lines[l->doc.nlines++] = line;
+    return 0;
+}
+
+static void next_page(layout *l) { l->doc.pages++; l->y = 0; }
+
+static int add_line(layout *l, size_t first, size_t end, int x, int decoration) {
     int px = font_size(l), h = decoration & NOTE_MD_RULE ? 24 : px + 14;
-    if (l->y && l->y + l->gap + h > l->height) { l->doc.pages++; l->y = 0; }
+    if (l->y && l->y + l->gap + h > l->height) next_page(l);
     if (l->y) l->y += l->gap;
     l->gap = 0;
-    l->doc.lines[l->doc.nlines++] = (note_md_line){first, end - first, l->doc.pages - 1, x, l->y, px, h, decoration};
+    if (record_line(l, (note_md_line){.first = first, .count = end - first, .x = x,
+                                  .px = px, .height = h, .decoration = decoration})) return -1;
     l->y += h;
     return 0;
 }
@@ -62,28 +86,35 @@ static int indent(const layout *l) {
     return x < l->width / 3 ? x : l->width / 3;
 }
 
+typedef struct { size_t end, next; int width; } wrapped;
+
+static wrapped wrap_line(const note_md_cell *cells, size_t first, size_t limit, int available, int code) {
+    size_t j = first, space = first;
+    int w = 0, space_width = 0;
+    while (j < limit && cells[j].cp != '\n') {
+        note_md_cell c = cells[j];
+        if (!code && c.cp == ' ') { space = j; space_width = w; }
+        if (j > first && w + c.advance > available) break;
+        w += c.advance;
+        j++;
+    }
+    wrapped line = {j, j, w};
+    if (j < limit) {
+        if (cells[j].cp == '\n') line.next++;
+        else if (space > first) line = (wrapped){space, space + 1, space_width};
+    }
+    if (!code) while (line.next < limit && cells[line.next].cp == ' ') line.next++;
+    return line;
+}
+
 static int flush(layout *l, int gap) {
     size_t i = l->start;
     int decor = (l->quote ? NOTE_MD_QUOTE : 0) | (l->code ? NOTE_MD_CODE : 0);
     int base = indent(l) + (l->code ? 14 : 0), x = base;
     while (i < l->ncells) {
-        size_t j = i, space = i;
-        int w = 0, available = l->width - x - (l->code ? 14 : 0);
-        while (j < l->ncells && l->doc.cells[j].cp != '\n') {
-            note_md_cell c = l->doc.cells[j];
-            if (!l->code && c.cp == ' ') space = j;
-            if (j > i && w + c.advance > available) break;
-            w += c.advance;
-            j++;
-        }
-        size_t end = j, next = j;
-        if (j < l->ncells) {
-            if (l->doc.cells[j].cp == '\n') next++;
-            else if (space > i) { end = space; next = space + 1; }
-        }
-        if (add_line(l, i, end, x, decor)) return -1;
-        i = next;
-        if (!l->code) while (i < l->ncells && l->doc.cells[i].cp == ' ') i++;
+        wrapped line = wrap_line(l->doc.cells, i, l->ncells, l->width - x - (l->code ? 14 : 0), l->code);
+        if (add_line(l, i, line.end, x, decor)) return -1;
+        i = line.next;
         x = base + l->hanging;
     }
     if (l->start != l->ncells && l->gap < gap) l->gap = gap;
@@ -91,9 +122,241 @@ static int flush(layout *l, int gap) {
     return 0;
 }
 
+static int band_columns(const table_layout *t, int first) {
+    return t->columns - first < t->band ? t->columns - first : t->band;
+}
+
+static int cell_pad(int width) { return width < 10 * TABLE_PAD ? width / 10 : TABLE_PAD; }
+
+static void size_columns(table_layout *t) {
+    for (int first = 0; first < t->columns; first += t->band) {
+        int n = band_columns(t, first), remaining = t->width;
+        if (n == 1) { t->widths[first] = remaining; continue; }
+        /* Give each column up to a readable base width, but never more
+         * than its content needs. Share the rest among columns that wrap. */
+        for (int i = first; i < first + n; i++) {
+            int want = t->preferred[i];
+            t->widths[i] = want < TABLE_MIN_WIDTH ? want : TABLE_MIN_WIDTH;
+            remaining -= t->widths[i];
+        }
+        while (remaining > 0) {
+            int active = 0;
+            for (int i = first; i < first + n; i++) active += t->widths[i] < t->preferred[i];
+            if (!active) break; /* Small tables need not fill the viewport. */
+            int share = remaining / active;
+            if (!share) share = 1;
+            for (int i = first; i < first + n && remaining > 0; i++) {
+                int need = t->preferred[i] - t->widths[i];
+                int add = need < share ? need : share;
+                if (add > remaining) add = remaining;
+                t->widths[i] += add;
+                remaining -= add;
+            }
+        }
+    }
+}
+
+static int push_table_value(table_layout *t, table_value value) {
+    if (t->nvalues == t->valcap) {
+        void *p = grow(t->values, &t->valcap, sizeof *t->values);
+        if (!p) return -1;
+        t->values = p;
+    }
+    t->values[t->nvalues++] = value;
+    return 0;
+}
+
+static int finish_table_cell(layout *l) {
+    table_layout *t = &l->table;
+    int col = t->column++;
+    table_cell *cell = &t->row[col];
+    cell->end = l->ncells;
+    t->in_cell = 0;
+    int pad = 2 * cell_pad(t->width), w = pad;
+    for (size_t i = cell->first; i < cell->end; i++) {
+        note_md_cell c = l->doc.cells[i];
+        if (c.cp == '\n') w = pad;
+        else if (c.advance >= t->width - w) w = t->width;
+        else w += c.advance;
+        if (w > t->preferred[col]) t->preferred[col] = w;
+        if (t->preferred[col] == t->width) break;
+    }
+    if (!t->head && cell->first != cell->end)
+        return push_table_value(t, (table_value){cell->first, cell->end, col});
+    return 0;
+}
+
+static int closing_punctuation(unsigned cp) {
+    switch (cp) {
+    case 0x3001: case 0x3002: case 0x3009: case 0x300b: case 0x300d: case 0x300f:
+    case 0x3011: case 0xff01: case 0xff09: case 0xff0c: case 0xff1a: case 0xff1b: case 0xff1f:
+        return 1;
+    default: return 0;
+    }
+}
+
+static wrapped wrap_cell(const note_md_cell *cells, size_t p, size_t end, int width) {
+    wrapped line = wrap_line(cells, p, end, width, 0);
+    /* Keep closing CJK punctuation with the preceding glyph, rather than
+     * leaving a centered cell with a line consisting only of '。'. */
+    while (line.end == line.next && line.next < end && line.end > p + 1 &&
+           closing_punctuation(cells[line.next].cp)) {
+        line.end--;
+        line.next--;
+        line.width -= cells[line.end].advance;
+    }
+    return line;
+}
+
+/* Fold wide tables into bands instead of making text tiny or clipping columns.
+ * Avoid drawing bands consisting only of trailing empty cells in body rows. */
+static int row_columns(const table_layout *t, const table_cell *row, int head) {
+    int n = t->columns;
+    if (!head) while (n > t->band && row[n - 1].first == row[n - 1].end) n--;
+    return n;
+}
+
+static int band_height(const layout *l, const table_cell *row, int first, int n) {
+    int lines = 1;
+    for (int i = first; i < first + n; i++) {
+        int width = l->table.widths[i], count = 0;
+        for (size_t p = row[i].first; p < row[i].end; count++)
+            p = wrap_cell(l->doc.cells, p, row[i].end, width - 2 * cell_pad(width)).next;
+        if (count > lines) lines = count;
+    }
+    return lines;
+}
+
+static int row_height(const layout *l, const table_cell *row, int head) {
+    int h = 0;
+    for (int first = 0; first < row_columns(&l->table, row, head); first += l->table.band)
+        h += TABLE_LINE * band_height(l, row, first, band_columns(&l->table, first));
+    return h;
+}
+
+static int emit_table_row(layout *l, const table_cell *row, int head);
+
+static int repeat_header_height(const layout *l) {
+    /* Leave most of continuation pages for the data, not a very tall header. */
+    return l->table.head_height <= l->height / 2 ? l->table.head_height : 0;
+}
+
+static int table_next_page(layout *l, int head) {
+    next_page(l);
+    if (!head && repeat_header_height(l))
+        return emit_table_row(l, l->table.header, 1);
+    return 0;
+}
+
+static int emit_table_row(layout *l, const table_cell *row, int head) {
+    const table_layout *t = &l->table;
+    int cols = row_columns(t, row, head);
+    for (int first = 0; first < cols; first += t->band) {
+        int n = band_columns(t, first), lines = band_height(l, row, first, n);
+        size_t pos[TABLE_COLS];
+        for (int i = 0; i < n; i++) pos[i] = row[first + i].first;
+        for (int strip = 0; strip < lines; strip++, l->y += TABLE_LINE) {
+            int top = strip == 0;
+            if (l->y + TABLE_LINE > l->height) {
+                if (table_next_page(l, head)) return -1;
+                top = 1;
+            }
+            int decor = NOTE_MD_TABLE | (head ? NOTE_MD_TABLE_HEAD : 0) | (top ? NOTE_MD_TABLE_TOP : 0);
+            if (strip + 1 == lines || l->y + 2 * TABLE_LINE > l->height) decor |= NOTE_MD_TABLE_BOTTOM;
+            for (int i = 0, bx = t->left; i < n; i++) {
+                int w = t->widths[first + i];
+                int pad = cell_pad(w), x = bx + pad, available = w - 2 * pad;
+                table_cell cell = row[first + i];
+                wrapped line = wrap_cell(l->doc.cells, pos[i], cell.end, available);
+                if (line.width < available) {
+                    if (cell.align == MD_ALIGN_CENTER) x += (available - line.width) / 2;
+                    if (cell.align == MD_ALIGN_RIGHT) x += available - line.width;
+                }
+                int flags = decor | (l->quote && i == 0 ? NOTE_MD_QUOTE : 0);
+                if (record_line(l, (note_md_line){.first = pos[i], .count = line.end - pos[i],
+                        .x = x, .px = TABLE_PX, .height = TABLE_LINE, .decoration = flags,
+                        .box_x = bx, .box_width = w})) return -1;
+                pos[i] = line.next;
+                bx += w;
+            }
+        }
+    }
+    return 0;
+}
+
+static int place_table_header(layout *l, int body_height) {
+    table_layout *t = &l->table;
+    int want = t->head_height + body_height;
+    if (want > l->height) {
+        /* Prefer the whole first row, then at least one line with the header. */
+        want = t->head_height + TABLE_LINE;
+        if (want > l->height) want = t->head_height > l->height ? TABLE_LINE : t->head_height;
+    }
+    if (l->y && l->y + l->gap + want > l->height) next_page(l);
+    if (l->y) l->y += l->gap;
+    l->gap = 0;
+    t->head_placed = 1;
+    return emit_table_row(l, t->header, 1);
+}
+
+static int place_table_body_row(layout *l) {
+    table_layout *t = &l->table;
+    int h = row_height(l, t->row, 0), repeat = repeat_header_height(l);
+    if (!t->head_placed) {
+        if (place_table_header(l, h)) return -1;
+    } else if (l->y > repeat && h <= l->height - repeat && l->y + h > l->height) {
+        /* Keep short rows together; taller rows continue strip by strip. */
+        if (table_next_page(l, 0)) return -1;
+    }
+    return emit_table_row(l, t->row, 0);
+}
+
+static int finish_table(layout *l) {
+    table_layout *t = &l->table;
+    size_columns(t);
+    t->head_height = row_height(l, t->header, 1);
+    /* Replay rows only after all column measurements are available. The
+     * header determines alignment for the whole column, even when empty. */
+    if (!t->nvalues) return place_table_header(l, 0);
+    for (size_t pos = 0; pos < t->nvalues; pos++) {
+        for (int i = 0; i < t->columns; i++) t->row[i] = (table_cell){0, 0, t->header[i].align};
+        while (t->values[pos].column >= 0) {
+            table_value v = t->values[pos++];
+            t->row[v.column] = (table_cell){v.first, v.end, t->header[v.column].align};
+        }
+        if (place_table_body_row(l)) return -1;
+    }
+    return 0;
+}
+
 static int enter_block(MD_BLOCKTYPE t, void *detail, void *ctx) {
     layout *l = ctx;
     switch (t) {
+    case MD_BLOCK_TABLE: {
+        const MD_BLOCK_TABLE_DETAIL *d = detail;
+        if (!d->col_count || d->col_count > TABLE_COLS || flush(l, 12)) return -1;
+        table_layout *table = &l->table;
+        table->columns = (int)d->col_count;
+        table->head_placed = 0;
+        table->nvalues = 0;
+        table->left = indent(l);
+        table->width = l->width - table->left;
+        for (int i = 0; i < table->columns; i++)
+            table->preferred[i] = table->width < TABLE_COMPACT ? table->width : TABLE_COMPACT;
+        table->band = table->width / TABLE_MIN_WIDTH;
+        if (!table->band) table->band = 1;
+        if (table->band > table->columns) table->band = table->columns;
+        break;
+    }
+    case MD_BLOCK_THEAD: l->table.head = 1; break;
+    case MD_BLOCK_TR: l->table.column = 0; break;
+    case MD_BLOCK_TH: case MD_BLOCK_TD: {
+        table_layout *table = &l->table;
+        if (table->column >= table->columns) return -1;
+        table->in_cell = 1;
+        table->row[table->column] = (table_cell){l->ncells, l->ncells, ((MD_BLOCK_TD_DETAIL *)detail)->align};
+        break;
+    }
     case MD_BLOCK_H: l->heading = ((MD_BLOCK_H_DETAIL *)detail)->level; break;
     case MD_BLOCK_CODE: if (flush(l, 10)) return -1; l->code = 1; break;
     case MD_BLOCK_QUOTE: if (flush(l, 8)) return -1; l->quote++; break;
@@ -132,6 +395,17 @@ static int leave_block(MD_BLOCKTYPE t, void *detail, void *ctx) {
     (void)detail;
     layout *l = ctx;
     switch (t) {
+    case MD_BLOCK_TH: case MD_BLOCK_TD: return finish_table_cell(l);
+    case MD_BLOCK_TR:
+        if (!l->table.head) return push_table_value(&l->table, (table_value){0, 0, -1});
+        for (int i = 0; i < l->table.columns; i++) l->table.header[i] = l->table.row[i];
+        break;
+    case MD_BLOCK_THEAD: l->table.head = 0; break;
+    case MD_BLOCK_TABLE:
+        if (finish_table(l)) return -1;
+        l->start = l->ncells;
+        l->gap = 12;
+        break;
     case MD_BLOCK_H: if (flush(l, 16)) return -1; l->heading = 0; break;
     case MD_BLOCK_CODE: if (flush(l, 12)) return -1; l->code = 0; break;
     case MD_BLOCK_QUOTE: if (flush(l, 10)) return -1; l->quote--; break;
@@ -206,10 +480,12 @@ int note_md_layout(note_md_doc *out, const char *source, size_t len, int width, 
     *out = (note_md_doc){0};
     if (len > NOTE_MD_MAX || width <= 0 || height < 78) return -1;
     layout l = {.doc.pages = 1, .width = width, .height = height, .measure = measure, .ctx = ctx};
-    const MD_PARSER parser = {.flags = MD_FLAG_NOHTML | MD_FLAG_COLLAPSEWHITESPACE,
+    const MD_PARSER parser = {.flags = MD_FLAG_NOHTML | MD_FLAG_COLLAPSEWHITESPACE | MD_FLAG_TABLES,
         .enter_block = enter_block, .leave_block = leave_block,
         .enter_span = enter_span, .leave_span = leave_span, .text = markdown_text};
-    if (md_parse(source, (MD_SIZE)len, &parser, &l)) { note_md_free(&l.doc); return -1; }
+    int failed = md_parse(source, (MD_SIZE)len, &parser, &l);
+    free(l.table.values);
+    if (failed) { note_md_free(&l.doc); return -1; }
     *out = l.doc;
     return 0;
 }

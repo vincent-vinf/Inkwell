@@ -3,6 +3,7 @@
 #include "../ui/notes.c"
 #undef main
 #include <assert.h>
+#include <limits.h>
 
 /* Measure the same text in both styles, and its actual black coverage. */
 static unsigned sample(const char *source, int *ink_height) {
@@ -26,7 +27,17 @@ static unsigned sample(const char *source, int *ink_height) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 3 && argc != 4) return 2;
+    if (argc < 3 || argc > 5) return 2;
+    int check = 0, page = 1;
+    for (int i = 3; i < argc; i++) {
+        if (!strcmp(argv[i], "--check")) check = 1;
+        else if (!strncmp(argv[i], "--page=", 7)) {
+            char *end;
+            long value = strtol(argv[i] + 7, &end, 10);
+            if (*end || value < 1 || value > INT_MAX) return 2;
+            page = (int)value;
+        } else return 2;
+    }
     W = 1072; H = 1448; PITCH = 1088; /* compatible with tools/fbshot.py */
     fb = malloc(PITCH * H);
     if (!fb || fonts_load()) return 2;
@@ -46,19 +57,21 @@ int main(int argc, char **argv) {
     unsigned han_bold = sample("**中文普通正文墨水屏**", &bold_han_h);
     printf("Latin ink: %u regular / %u bold; height %d / %d px\n", en, en_bold, en_h, bold_en_h);
     printf("Han ink: %u regular / %u bold; height %d / %d px\n", han, han_bold, han_h, bold_han_h);
+    if (page > doc.pages) { fprintf(stderr, "Document has %d pages\n", doc.pages); return 2; }
     memset(fb, WHITE, PITCH * H);
     header("Markdown");
     pill((rect){W - MARGIN - 164, 40, 164, 80}, "Edit", 1);
-    draw_markdown_page(&doc, 0);
+    draw_markdown_page(&doc, page - 1);
     char label[32];
-    snprintf(label, sizeof label, "1 / %d", doc.pages);
+    snprintf(label, sizeof label, "%d / %d", page, doc.pages);
     text_center(&f_ui, 30, W / 2, H - 85, label, 0x50);
-    if (doc.pages > 1) pill((rect){W - MARGIN - 230, H - 109, 230, 78}, "Next", 0);
+    if (page > 1) pill((rect){MARGIN, H - 109, 230, 78}, "Previous", 0);
+    if (page < doc.pages) pill((rect){W - MARGIN - 230, H - 109, 230, 78}, "Next", 0);
     FILE *out = fopen(argv[2], "wb");
     if (!out || fwrite(fb, PITCH, H, out) != (size_t)H || fclose(out)) return 2;
     note_md_free(&doc);
     free(fb);
-    if (argc == 4 && !(en * 110 < en_bold * 100 && han * 115 < han_bold * 100 && han_h >= en_h)) {
+    if (check && !(en * 110 < en_bold * 100 && han * 115 < han_bold * 100 && han_h >= en_h)) {
         fputs("Expected visible bold hierarchy in both scripts and Han glyphs at least as tall as Latin\n", stderr);
         return 1;
     }

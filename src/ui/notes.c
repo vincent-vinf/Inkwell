@@ -286,7 +286,17 @@ static void draw_markdown_page(const note_md_doc *doc, int page) {
         int x = MARGIN + l->x, y = READ_Y + l->y, right = W - MARGIN;
         if (l->decoration & NOTE_MD_RULE) { fill(x, y + 11, right - x, 2, 0x60); continue; }
         if (l->decoration & NOTE_MD_CODE) fill(x - 8, y, right - x + 8, l->height, 0xEB);
-        if (l->decoration & NOTE_MD_QUOTE) fill(x - 21, y, 4, l->height, 0x60);
+        int in_table = l->decoration & NOTE_MD_TABLE;
+        int box = MARGIN + l->box_x;
+        if (in_table) {
+            int w = l->box_width, h = l->height;
+            if (l->decoration & NOTE_MD_TABLE_HEAD) fill(box, y, w, h, 0xE8);
+            fill(box, y, 1, h, 0x70);
+            fill(box + w - 1, y, 1, h, 0x70);
+            if (l->decoration & NOTE_MD_TABLE_TOP) fill(box, y, w, 1, 0x70);
+            if (l->decoration & NOTE_MD_TABLE_BOTTOM) fill(box, y + h - 1, w, 1, 0x70);
+        }
+        if (l->decoration & NOTE_MD_QUOTE) fill((in_table ? box : x) - 21, y, 4, l->height, 0x60);
         int baseline = y + 4 + font_ascent(&f_ui, l->px);
         for (size_t i = l->first; i < l->first + l->count; i++) {
             note_md_cell c = doc->cells[i];

@@ -64,6 +64,122 @@ static void wrapping(void) {
     assert(!doc.lines && !doc.cells);
 }
 
+static void tables(void) {
+    static const char source[] =
+        "| Left | Center | Right |\n"
+        "| :--- | :----: | ----: |\n"
+        "| 中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文 | C | `R` |\n"
+        "| saved \\| pipe | Z | |\n\nAfter the table.\n";
+    note_md_doc doc;
+    assert(note_md_layout(&doc, source, strlen(source), 390, 160, measure, 0) == 0);
+    int headers[16] = {0}, rows[16] = {0}, han = 0, pipes = 0, center = 0, right = 0;
+    assert(doc.pages > 1 && doc.pages < 16);
+    for (size_t i = 0; i < doc.nlines; i++) {
+        note_md_line l = doc.lines[i];
+        assert(l.y >= 0 && l.y + l.height <= 160);
+        if (!(l.decoration & NOTE_MD_TABLE)) continue;
+        assert(l.box_x >= 0 && l.box_width > 0 && l.box_x + l.box_width <= 390);
+        int end = l.x;
+        for (size_t j = l.first; j < l.first + l.count; j++) {
+            note_md_cell c = doc.cells[j];
+            end += c.advance;
+            han += c.cp == 0x4e2d || c.cp == 0x6587;
+            pipes += c.cp == '|';
+            if (l.decoration & NOTE_MD_TABLE_HEAD) assert(c.style & NOTE_MD_BOLD);
+        }
+        assert(l.x >= l.box_x && end <= l.box_x + l.box_width);
+        if (l.decoration & NOTE_MD_TABLE_HEAD) {
+            assert(!rows[l.page]);
+            headers[l.page]++;
+        } else {
+            rows[l.page]++;
+            if (l.count == 1 && doc.cells[l.first].cp == 'C')
+                center = abs((l.x + end) - (2 * l.box_x + l.box_width)) <= 1;
+            if (l.count == 1 && doc.cells[l.first].cp == 'R')
+                right = l.x > l.box_x + l.box_width / 2 && (doc.cells[l.first].style & NOTE_MD_MONO);
+        }
+    }
+    for (int p = 0; p < doc.pages; p++) if (rows[p]) assert(headers[p] == 3);
+    assert(han == 80 && pipes == 1 && center && right);
+    assert(!(doc.lines[doc.nlines - 1].decoration & NOTE_MD_TABLE));
+    note_md_free(&doc);
+
+    const char punctuation[] = "| A |\n| --- |\n| 一二三四五六七八九十甲乙丙。 |\n";
+    assert(!note_md_layout(&doc, punctuation, strlen(punctuation), 124, 200, measure, 0));
+    assert(doc.nlines == 3);
+    int mark = 0;
+    for (size_t i = 0; i < doc.nlines; i++) {
+        note_md_line l = doc.lines[i];
+        if (l.count && doc.cells[l.first + l.count - 1].cp == 0x3002) {
+            assert(l.count > 1);
+            mark++;
+        }
+    }
+    assert(mark == 1);
+    note_md_free(&doc);
+}
+
+static void automatic_columns(void) {
+    static const char source[] =
+        "| ID | Description | Qty |\n| :--- | :--- | ---: |\n"
+        "| 1 | Short | 2 |\n"
+        "| 2 | A much longer description belongs in the wide middle column. It arrives late but must size the whole table. | 3 |\n"
+        "| 3 | Last row. | 400 |\n";
+    note_md_doc doc;
+    assert(!note_md_layout(&doc, source, strlen(source), 540, 145, measure, 0));
+    assert(doc.pages > 1);
+    int widths[3], seen_header = 0;
+    for (int i = 0; i < 3; i++) widths[i] = doc.lines[i].box_width;
+    assert(widths[1] > 2 * widths[0] && widths[1] > 2 * widths[2]);
+    for (size_t i = 0; i < doc.nlines; i++) {
+        note_md_line l = doc.lines[i];
+        assert(l.decoration & NOTE_MD_TABLE);
+        int col = l.box_x == 0 ? 0 : l.box_x == widths[0] ? 1 : 2;
+        assert(l.box_width == widths[col]);
+        assert(l.box_x + l.box_width <= 540);
+        if (l.page > 0 && (l.decoration & NOTE_MD_TABLE_HEAD)) seen_header = 1;
+    }
+    assert(seen_header);
+    note_md_free(&doc);
+
+    const char small[] = "| A | B |\n| - | - |\n| x | y |\n\n| C | D |\n| - | - |\n| a longer cell | z |\n";
+    assert(!note_md_layout(&doc, small, strlen(small), 540, 300, measure, 0));
+    assert(doc.nlines == 8);
+    assert(doc.lines[0].box_width == doc.lines[1].box_width);
+    assert(doc.lines[4].box_width > doc.lines[0].box_width);
+    assert(doc.lines[5].box_width == doc.lines[1].box_width);
+    assert(doc.lines[5].box_x + doc.lines[5].box_width < 270);
+    note_md_free(&doc);
+}
+
+static void wide_table(void) {
+    /* Three one-column bands; the header cannot be repeated in this small viewport. */
+    const char source[] = "> | A | B | C |\n> | --- | --- | --- |\n> | X | | Z |\n";
+    note_md_doc doc;
+    assert(!note_md_layout(&doc, source, strlen(source), 175, 125, measure, 0));
+    assert(doc.pages == 3);
+    int header = 0, body = 0, last = 0, empty = 0;
+    for (size_t i = 0; i < doc.nlines; i++) {
+        note_md_line l = doc.lines[i];
+        assert((l.decoration & (NOTE_MD_TABLE | NOTE_MD_QUOTE)) == (NOTE_MD_TABLE | NOTE_MD_QUOTE));
+        assert(l.box_x > 0 && l.box_x + l.box_width == 175 && l.y + l.height <= 125);
+        if (l.decoration & NOTE_MD_TABLE_HEAD) header++;
+        else {
+            body++;
+            empty += l.count == 0;
+            last += l.count == 1 && doc.cells[l.first].cp == 'Z';
+        }
+    }
+    assert(header == 3 && body == 3 && last == 1 && empty == 1);
+    note_md_free(&doc);
+
+    const char only_header[] = "| A | B |\n| --- | --- |\n";
+    assert(!note_md_layout(&doc, only_header, strlen(only_header), 300, 125, measure, 0));
+    assert(doc.pages == 1 && doc.nlines == 2);
+    assert((doc.lines[0].decoration & NOTE_MD_TABLE_HEAD) && (doc.lines[1].decoration & NOTE_MD_TABLE_HEAD));
+    note_md_free(&doc);
+}
+
 static void file_limit(void) {
     char path[] = "/tmp/inkwell-note-XXXXXX";
     int fd = mkstemp(path);
@@ -83,6 +199,9 @@ static void file_limit(void) {
 int main(void) {
     structure();
     wrapping();
+    tables();
+    automatic_columns();
+    wide_table();
     file_limit();
     puts("Notes Markdown tests passed");
     return 0;

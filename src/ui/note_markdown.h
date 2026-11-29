@@ -6,12 +6,16 @@
 #define NOTE_MD_MAX (256 * 1024)
 
 enum { NOTE_MD_BOLD = 1, NOTE_MD_ITALIC = 2, NOTE_MD_MONO = 4, NOTE_MD_LINK = 8 };
-enum { NOTE_MD_QUOTE = 1, NOTE_MD_CODE = 2, NOTE_MD_RULE = 4 };
+enum {
+    NOTE_MD_QUOTE = 1, NOTE_MD_CODE = 2, NOTE_MD_RULE = 4,
+    NOTE_MD_TABLE = 8, NOTE_MD_TABLE_HEAD = 16, NOTE_MD_TABLE_TOP = 32, NOTE_MD_TABLE_BOTTOM = 64
+};
 
 typedef struct { unsigned cp; int advance; unsigned style; } note_md_cell;
 typedef struct {
     size_t first, count;
     int page, x, y, px, height, decoration;
+    int box_x, box_width; /* Cell bounds for NOTE_MD_TABLE, independent of text alignment. */
 } note_md_line;
 typedef struct {
     note_md_cell *cells;
