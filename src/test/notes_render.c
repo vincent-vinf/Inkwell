@@ -26,6 +26,31 @@ static unsigned sample(const char *source, int *ink_height) {
     return ink;
 }
 
+static int check_table_padding(void) {
+    const char source[] = "| 国 |\n| --- |\n| 国 |\n";
+    note_md_doc doc;
+    if (note_md_layout(&doc, source, strlen(source), W - 2 * MARGIN,
+                       H - READ_Y - READ_BOTTOM, reader_measure, 0)) return 0;
+    fill(0, 0, W, H, WHITE);
+    draw_markdown_page(&doc, 0);
+    int ok = doc.nlines == 2;
+    for (size_t i = 0; ok && i < doc.nlines; i++) {
+        note_md_line l = doc.lines[i];
+        int top = l.height, bottom = -1;
+        for (int dy = 1; dy < l.height - 1; dy++)
+            for (int x = MARGIN + l.x; x < MARGIN + l.x + 48; x++)
+                if (fb[(READ_Y + l.y + dy) * PITCH + x] < 0x60) {
+                    if (dy < top) top = dy;
+                    bottom = dy;
+                }
+        int lower = l.height - 1 - bottom;
+        printf("Table %s ink margins: %d px top / %d px bottom\n", i ? "body" : "header", top, lower);
+        ok = bottom >= top && abs(top - lower) <= 2;
+    }
+    note_md_free(&doc);
+    return ok;
+}
+
 int main(int argc, char **argv) {
     if (argc < 3 || argc > 5) return 2;
     int check = 0, page = 1;
@@ -70,7 +95,9 @@ int main(int argc, char **argv) {
     FILE *out = fopen(argv[2], "wb");
     if (!out || fwrite(fb, PITCH, H, out) != (size_t)H || fclose(out)) return 2;
     note_md_free(&doc);
+    int centered = !check || check_table_padding();
     free(fb);
+    if (!centered) { fputs("Expected centered ink in table header and body\n", stderr); return 1; }
     if (check && !(en * 110 < en_bold * 100 && han * 115 < han_bold * 100 && han_h >= en_h)) {
         fputs("Expected visible bold hierarchy in both scripts and Han glyphs at least as tall as Latin\n", stderr);
         return 1;

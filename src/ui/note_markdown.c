@@ -216,12 +216,13 @@ static int row_columns(const table_layout *t, const table_cell *row, int head) {
     return n;
 }
 
-static int band_height(const layout *l, const table_cell *row, int first, int n) {
+static int band_height(const layout *l, const table_cell *row, int first, int n, int *counts) {
     int lines = 1;
     for (int i = first; i < first + n; i++) {
         int width = l->table.widths[i], count = 0;
         for (size_t p = row[i].first; p < row[i].end; count++)
             p = wrap_cell(l->doc.cells, p, row[i].end, width - 2 * cell_pad(width)).next;
+        if (counts) counts[i - first] = count;
         if (count > lines) lines = count;
     }
     return lines;
@@ -230,7 +231,7 @@ static int band_height(const layout *l, const table_cell *row, int first, int n)
 static int row_height(const layout *l, const table_cell *row, int head) {
     int h = 0;
     for (int first = 0; first < row_columns(&l->table, row, head); first += l->table.band)
-        h += TABLE_LINE * band_height(l, row, first, band_columns(&l->table, first));
+        h += TABLE_LINE * band_height(l, row, first, band_columns(&l->table, first), NULL);
     return h;
 }
 
@@ -252,33 +253,47 @@ static int emit_table_row(layout *l, const table_cell *row, int head) {
     const table_layout *t = &l->table;
     int cols = row_columns(t, row, head);
     for (int first = 0; first < cols; first += t->band) {
-        int n = band_columns(t, first), lines = band_height(l, row, first, n);
+        int n = band_columns(t, first), counts[TABLE_COLS];
+        int lines = band_height(l, row, first, n, counts);
         size_t pos[TABLE_COLS];
         for (int i = 0; i < n; i++) pos[i] = row[first + i].first;
-        for (int strip = 0; strip < lines; strip++, l->y += TABLE_LINE) {
-            int top = strip == 0;
-            if (l->y + TABLE_LINE > l->height) {
-                if (table_next_page(l, head)) return -1;
-                top = 1;
-            }
-            int decor = NOTE_MD_TABLE | (head ? NOTE_MD_TABLE_HEAD : 0) | (top ? NOTE_MD_TABLE_TOP : 0);
-            if (strip + 1 == lines || l->y + 2 * TABLE_LINE > l->height) decor |= NOTE_MD_TABLE_BOTTOM;
-            for (int i = 0, bx = t->left; i < n; i++) {
-                int w = t->widths[first + i];
-                int pad = cell_pad(w), x = bx + pad, available = w - 2 * pad;
-                table_cell cell = row[first + i];
-                wrapped line = wrap_cell(l->doc.cells, pos[i], cell.end, available);
-                if (line.width < available) {
-                    if (cell.align == MD_ALIGN_CENTER) x += (available - line.width) / 2;
-                    if (cell.align == MD_ALIGN_RIGHT) x += available - line.width;
+        while (lines > 0) {
+            if (l->y + TABLE_LINE > l->height && table_next_page(l, head)) return -1;
+            int fragment = (l->height - l->y) / TABLE_LINE;
+            if (fragment > lines) fragment = lines;
+            /* Center shorter content within the current page's portion of
+             * the row. Keep an exact half-line offset for even-height rows. */
+            int dy[TABLE_COLS];
+            for (int i = 0; i < n; i++)
+                dy[i] = counts[i] < fragment ? (fragment - counts[i]) * (TABLE_LINE / 2) : 0;
+            for (int strip = 0; strip < fragment; strip++, l->y += TABLE_LINE) {
+                int decor = NOTE_MD_TABLE | (head ? NOTE_MD_TABLE_HEAD : 0);
+                if (strip == 0) decor |= NOTE_MD_TABLE_TOP;
+                if (strip + 1 == fragment) decor |= NOTE_MD_TABLE_BOTTOM;
+                for (int i = 0, bx = t->left; i < n; i++) {
+                    int w = t->widths[first + i];
+                    int pad = cell_pad(w), x = bx + pad, available = w - 2 * pad;
+                    table_cell cell = row[first + i];
+                    wrapped line = {pos[i], pos[i], 0};
+                    int offset = 0;
+                    if (counts[i] && strip >= dy[i] / TABLE_LINE) {
+                        line = wrap_cell(l->doc.cells, pos[i], cell.end, available);
+                        offset = dy[i] % TABLE_LINE;
+                        counts[i]--;
+                    }
+                    if (line.width < available) {
+                        if (cell.align == MD_ALIGN_CENTER) x += (available - line.width) / 2;
+                        if (cell.align == MD_ALIGN_RIGHT) x += available - line.width;
+                    }
+                    int flags = decor | (l->quote && i == 0 ? NOTE_MD_QUOTE : 0);
+                    if (record_line(l, (note_md_line){.first = pos[i], .count = line.end - pos[i],
+                            .x = x, .px = TABLE_PX, .height = TABLE_LINE, .decoration = flags,
+                            .box_x = bx, .box_width = w, .text_dy = offset})) return -1;
+                    pos[i] = line.next;
+                    bx += w;
                 }
-                int flags = decor | (l->quote && i == 0 ? NOTE_MD_QUOTE : 0);
-                if (record_line(l, (note_md_line){.first = pos[i], .count = line.end - pos[i],
-                        .x = x, .px = TABLE_PX, .height = TABLE_LINE, .decoration = flags,
-                        .box_x = bx, .box_width = w})) return -1;
-                pos[i] = line.next;
-                bx += w;
             }
+            lines -= fragment;
         }
     }
     return 0;

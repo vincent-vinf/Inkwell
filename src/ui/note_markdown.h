@@ -16,6 +16,7 @@ typedef struct {
     size_t first, count;
     int page, x, y, px, height, decoration;
     int box_x, box_width; /* Cell bounds for NOTE_MD_TABLE, independent of text alignment. */
+    int text_dy; /* Sub-line vertical centering within a table row fragment. */
 } note_md_line;
 typedef struct {
     note_md_cell *cells;

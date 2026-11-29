@@ -119,6 +119,23 @@ static void tables(void) {
     note_md_free(&doc);
 }
 
+static void vertically_centered_cells(void) {
+    const char source[] = "| ID | Description |\n| --- | --- |\n| X | abcdefghijklmnopqrstuvwxyz1234 |\n";
+    note_md_doc doc;
+    assert(!note_md_layout(&doc, source, strlen(source), 250, 240, measure, 0));
+    int row_top = -1, row_bottom = 0, short_top = -1, short_height = 0;
+    for (size_t i = 0; i < doc.nlines; i++) {
+        note_md_line l = doc.lines[i];
+        if (!(l.decoration & NOTE_MD_TABLE) || (l.decoration & NOTE_MD_TABLE_HEAD)) continue;
+        if (row_top < 0) row_top = l.y;
+        if (l.y + l.height > row_bottom) row_bottom = l.y + l.height;
+        if (l.count == 1 && doc.cells[l.first].cp == 'X') { short_top = l.y + l.text_dy; short_height = l.height; }
+    }
+    assert(doc.pages == 1 && short_height && row_bottom - row_top == 2 * short_height);
+    assert(short_top - row_top == row_bottom - short_top - short_height);
+    note_md_free(&doc);
+}
+
 static void automatic_columns(void) {
     static const char source[] =
         "| ID | Description | Qty |\n| :--- | :--- | ---: |\n"
@@ -200,6 +217,7 @@ int main(void) {
     structure();
     wrapping();
     tables();
+    vertically_centered_cells();
     automatic_columns();
     wide_table();
     file_limit();

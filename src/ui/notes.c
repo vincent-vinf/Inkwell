@@ -274,6 +274,28 @@ static void draw_reader_weight(const glyph *g, int x, int baseline, int horizont
     }
 }
 
+static int table_baseline(const note_md_line *l, int head) {
+    unsigned cp = 0x56fd; /* 国: a representative full-height Han glyph. */
+    unsigned style = head ? NOTE_MD_BOLD : 0;
+    reader_type t = reader_type_for(cp, l->px, style);
+    int shift = t.kind != READER_LATIN;
+    if (!shift) { cp = 'H'; t = reader_type_for(cp, l->px, style); }
+    const glyph *g = glyph_get(t.face, t.px, cp);
+    /* Keep a shared baseline across cells, but center the ink rather than
+     * the font's ascent, which includes unused space below most glyphs. */
+    return (l->height - g->h) / 2 - g->oy - shift;
+}
+
+static void draw_table_box(const note_md_line *l) {
+    int x = MARGIN + l->box_x, y = READ_Y + l->y, w = l->box_width, h = l->height;
+    if (l->decoration & NOTE_MD_TABLE_HEAD) fill(x, y, w, h, 0xE8);
+    fill(x, y, 1, h, 0x70);
+    fill(x + w - 1, y, 1, h, 0x70);
+    if (l->decoration & NOTE_MD_TABLE_TOP) fill(x, y, w, 1, 0x70);
+    if (l->decoration & NOTE_MD_TABLE_BOTTOM) fill(x, y + h - 1, w, 1, 0x70);
+    if (l->decoration & NOTE_MD_QUOTE) fill(x - 21, y, 4, h, 0x60);
+}
+
 static void draw_markdown_page(const note_md_doc *doc, int page) {
     size_t lo = 0, hi = doc->nlines;
     while (lo < hi) {
@@ -281,29 +303,35 @@ static void draw_markdown_page(const note_md_doc *doc, int page) {
         if (doc->lines[mid].page < page) lo = mid + 1;
         else hi = mid;
     }
-    for (; lo < doc->nlines && doc->lines[lo].page == page; lo++) {
+    size_t end = lo;
+    /* Paint table backgrounds first: centered text can cross strip edges. */
+    for (; end < doc->nlines && doc->lines[end].page == page; end++)
+        if (doc->lines[end].decoration & NOTE_MD_TABLE) draw_table_box(&doc->lines[end]);
+    int table_base[2] = {-1, -1};
+    for (; lo < end; lo++) {
         const note_md_line *l = &doc->lines[lo];
         int x = MARGIN + l->x, y = READ_Y + l->y, right = W - MARGIN;
         if (l->decoration & NOTE_MD_RULE) { fill(x, y + 11, right - x, 2, 0x60); continue; }
         if (l->decoration & NOTE_MD_CODE) fill(x - 8, y, right - x + 8, l->height, 0xEB);
-        int in_table = l->decoration & NOTE_MD_TABLE;
-        int box = MARGIN + l->box_x;
+        int in_table = l->decoration & NOTE_MD_TABLE, baseline;
         if (in_table) {
-            int w = l->box_width, h = l->height;
-            if (l->decoration & NOTE_MD_TABLE_HEAD) fill(box, y, w, h, 0xE8);
-            fill(box, y, 1, h, 0x70);
-            fill(box + w - 1, y, 1, h, 0x70);
-            if (l->decoration & NOTE_MD_TABLE_TOP) fill(box, y, w, 1, 0x70);
-            if (l->decoration & NOTE_MD_TABLE_BOTTOM) fill(box, y + h - 1, w, 1, 0x70);
+            if (!l->count) continue;
+            int head = !!(l->decoration & NOTE_MD_TABLE_HEAD);
+            if (table_base[head] < 0) table_base[head] = table_baseline(l, head);
+            y += l->text_dy;
+            baseline = y + table_base[head];
+        } else {
+            if (l->decoration & NOTE_MD_QUOTE) fill(x - 21, y, 4, l->height, 0x60);
+            baseline = y + 4 + font_ascent(&f_ui, l->px);
         }
-        if (l->decoration & NOTE_MD_QUOTE) fill((in_table ? box : x) - 21, y, 4, l->height, 0x60);
-        int baseline = y + 4 + font_ascent(&f_ui, l->px);
         for (size_t i = l->first; i < l->first + l->count; i++) {
             note_md_cell c = doc->cells[i];
             reader_type t = reader_type_for(c.cp, l->px, c.style);
             const glyph *g = glyph_get(t.face, t.px, c.cp);
-            if ((c.style & NOTE_MD_MONO) && !(l->decoration & NOTE_MD_CODE))
-                fill(x, y + 1, c.advance, l->height - 2, 0xEB);
+            if ((c.style & NOTE_MD_MONO) && !(l->decoration & NOTE_MD_CODE)) {
+                int inset = in_table ? 3 : 1;
+                fill(x, y + inset, c.advance, l->height - 2 * inset, 0xEB);
+            }
             if (t.kind == READER_CJK_STATIC)
                 draw_glyph(g, x, baseline + 1, BLACK);
             else if (t.kind == READER_CJK_LEGACY) {
