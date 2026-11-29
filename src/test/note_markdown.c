@@ -64,6 +64,33 @@ static void wrapping(void) {
     assert(!doc.lines && !doc.cells);
 }
 
+static void mixed_language_wrapping(void) {
+    const char source[] = "先读 **Preview** 再继续阅读这一段中文。";
+    note_md_doc doc;
+    assert(!note_md_layout(&doc, source, strlen(source), 170, 200, measure, 0));
+    /* The word and several following Han characters fit on the first line. */
+    assert(doc.nlines == 2 && doc.lines[0].count == 17);
+    assert(doc.cells[doc.lines[0].first + 3].cp == 'P');
+    assert(doc.cells[doc.lines[0].first + 11].cp == 0x518d); /* 再 */
+    note_md_free(&doc);
+
+    const char latin_word[] = "中文中文Preview结束。";
+    assert(!note_md_layout(&doc, latin_word, strlen(latin_word), 75, 240, measure, 0));
+    assert(doc.nlines == 3 && doc.lines[0].count == 4);
+    note_md_line second = doc.lines[1];
+    assert(second.count == 7 && doc.cells[second.first].cp == 'P' && doc.cells[second.first + 6].cp == 'w');
+    note_md_free(&doc);
+
+    const char punctuation[] = "甲乙丙丁（测试），换行。";
+    assert(!note_md_layout(&doc, punctuation, strlen(punctuation), 50, 240, measure, 0));
+    assert(doc.lines[0].count == 4); /* Don't leave the opening mark behind. */
+    for (size_t i = 0; i < doc.nlines; i++) {
+        unsigned first = doc.cells[doc.lines[i].first].cp;
+        assert(first != 0xff09 && first != 0xff0c && first != 0x3002);
+    }
+    note_md_free(&doc);
+}
+
 static void tables(void) {
     static const char source[] =
         "| Left | Center | Right |\n"
@@ -216,6 +243,7 @@ static void file_limit(void) {
 int main(void) {
     structure();
     wrapping();
+    mixed_language_wrapping();
     tables();
     vertically_centered_cells();
     automatic_columns();

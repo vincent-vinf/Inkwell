@@ -88,12 +88,52 @@ static int indent(const layout *l) {
 
 typedef struct { size_t end, next; int width; } wrapped;
 
+static int east_asian_letter(unsigned cp) {
+    return (cp >= 0x3041 && cp <= 0x30ff) || (cp >= 0x3400 && cp <= 0x9fff) ||
+           (cp >= 0xac00 && cp <= 0xd7a3) || (cp >= 0xf900 && cp <= 0xfaff) ||
+           (cp >= 0x20000 && cp <= 0x323af) || cp == 0x3005 || cp == 0x3007;
+}
+
+static int closing_punctuation(unsigned cp) {
+    switch (cp) {
+    case ')': case ']': case '}': case ',': case '.': case ':': case ';': case '!': case '?':
+    case 0x2019: case 0x201d: case 0x3001: case 0x3002: case 0x3009: case 0x300b:
+    case 0x300d: case 0x300f: case 0x3011: case 0xff01: case 0xff09: case 0xff0c:
+    case 0xff1a: case 0xff1b: case 0xff1f: case 0xff3d: case 0xff5d:
+        return 1;
+    default: return 0;
+    }
+}
+
+static int opening_punctuation(unsigned cp) {
+    switch (cp) {
+    case '(': case '[': case '{': case 0x2018: case 0x201c: case 0x3008: case 0x300a:
+    case 0x300c: case 0x300e: case 0x3010: case 0xff08: case 0xff3b: case 0xff5b:
+        return 1;
+    default: return 0;
+    }
+}
+
 static wrapped wrap_line(const note_md_cell *cells, size_t first, size_t limit, int available, int code) {
-    size_t j = first, space = first;
-    int w = 0, space_width = 0;
+    size_t j = first;
+    int w = 0;
+    wrapped brk = {first, first, 0};
     while (j < limit && cells[j].cp != '\n') {
         note_md_cell c = cells[j];
-        if (!code && c.cp == ' ') { space = j; space_width = w; }
+        if (!code && j > first && cells[j - 1].cp != ' ') {
+            unsigned prev = cells[j - 1].cp;
+            if (c.cp == ' ') {
+                size_t next = j + 1;
+                while (next < limit && cells[next].cp == ' ') next++;
+                if (!opening_punctuation(prev) && (next == limit || !closing_punctuation(cells[next].cp)))
+                    brk = (wrapped){j, next, w};
+            } else if (!opening_punctuation(prev) && !closing_punctuation(c.cp) &&
+                       (east_asian_letter(prev) || east_asian_letter(c.cp))) {
+                /* Prefer the last fitting Han boundary over an earlier
+                 * space; boundaries inside a Latin word are not preferred. */
+                brk = (wrapped){j, j, w};
+            }
+        }
         if (j > first && w + c.advance > available) break;
         w += c.advance;
         j++;
@@ -101,7 +141,16 @@ static wrapped wrap_line(const note_md_cell *cells, size_t first, size_t limit, 
     wrapped line = {j, j, w};
     if (j < limit) {
         if (cells[j].cp == '\n') line.next++;
-        else if (space > first) line = (wrapped){space, space + 1, space_width};
+        else if (brk.end > first) line = brk;
+        else if (!code) {
+            /* An overlong unbroken token must wrap. Avoid stranding a
+             * bracket or closing mark even on this emergency path. */
+            while (line.end > first + 1 && (closing_punctuation(cells[line.end].cp) ||
+                   opening_punctuation(cells[line.end - 1].cp))) {
+                line.next = --line.end;
+                line.width -= cells[line.end].advance;
+            }
+        }
     }
     if (!code) while (line.next < limit && cells[line.next].cp == ' ') line.next++;
     return line;
@@ -186,28 +235,6 @@ static int finish_table_cell(layout *l) {
     return 0;
 }
 
-static int closing_punctuation(unsigned cp) {
-    switch (cp) {
-    case 0x3001: case 0x3002: case 0x3009: case 0x300b: case 0x300d: case 0x300f:
-    case 0x3011: case 0xff01: case 0xff09: case 0xff0c: case 0xff1a: case 0xff1b: case 0xff1f:
-        return 1;
-    default: return 0;
-    }
-}
-
-static wrapped wrap_cell(const note_md_cell *cells, size_t p, size_t end, int width) {
-    wrapped line = wrap_line(cells, p, end, width, 0);
-    /* Keep closing CJK punctuation with the preceding glyph, rather than
-     * leaving a centered cell with a line consisting only of '。'. */
-    while (line.end == line.next && line.next < end && line.end > p + 1 &&
-           closing_punctuation(cells[line.next].cp)) {
-        line.end--;
-        line.next--;
-        line.width -= cells[line.end].advance;
-    }
-    return line;
-}
-
 /* Fold wide tables into bands instead of making text tiny or clipping columns.
  * Avoid drawing bands consisting only of trailing empty cells in body rows. */
 static int row_columns(const table_layout *t, const table_cell *row, int head) {
@@ -221,7 +248,7 @@ static int band_height(const layout *l, const table_cell *row, int first, int n,
     for (int i = first; i < first + n; i++) {
         int width = l->table.widths[i], count = 0;
         for (size_t p = row[i].first; p < row[i].end; count++)
-            p = wrap_cell(l->doc.cells, p, row[i].end, width - 2 * cell_pad(width)).next;
+            p = wrap_line(l->doc.cells, p, row[i].end, width - 2 * cell_pad(width), 0).next;
         if (counts) counts[i - first] = count;
         if (count > lines) lines = count;
     }
@@ -277,7 +304,7 @@ static int emit_table_row(layout *l, const table_cell *row, int head) {
                     wrapped line = {pos[i], pos[i], 0};
                     int offset = 0;
                     if (counts[i] && strip >= dy[i] / TABLE_LINE) {
-                        line = wrap_cell(l->doc.cells, pos[i], cell.end, available);
+                        line = wrap_line(l->doc.cells, pos[i], cell.end, available, 0);
                         offset = dy[i] % TABLE_LINE;
                         counts[i]--;
                     }
