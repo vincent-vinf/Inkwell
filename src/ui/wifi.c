@@ -3,12 +3,12 @@
  * wpa_supplicant that own-init starts, and wpa_supplicant saves joined
  * networks to /mnt/us/linux/wifi.conf. */
 #include "ui.h"
-#include <signal.h>
+#include "wifi_lease.h"
 #include <sys/wait.h>
 #include <time.h>
 
-#define OFF_FLAG "/mnt/us/linux/wifi.off"
-#define UDHCPC_PID "/run/udhcpc.wlan0.pid"
+#define OFF_FLAG WIFI_OFF_FLAG
+#define STATUS_POLL_MS 1000
 
 /* Runs argv and collects its standard output. No shell, so SSIDs and
  * passwords never need quoting. */
@@ -142,7 +142,7 @@ static void read_scan(void) {
 #define ROW_H 112
 
 static rect scan_btn, forget_btn, power_btn;
-static char cur_ssid[96], cur_ip[32], cur_state[32];
+static char cur_ssid[96], cur_ip[32], cur_state[32], cur_id[24];
 
 static void read_status(void) {
     const char *s = wpa("status", 0, 0, 0);
@@ -150,14 +150,19 @@ static void read_status(void) {
     kv(s, "wpa_state", cur_state, sizeof cur_state);
     kv(s, "ssid", raw, sizeof raw);
     ssid_decode(raw, cur_ssid, sizeof cur_ssid);
-    kv(s, "ip_address", cur_ip, sizeof cur_ip);
+    kv(s, "id", cur_id, sizeof cur_id);
+    cur_ip[0] = 0;
+    if (strcmp(cur_state, "COMPLETED") == 0 && cur_id[0] && wifi_lease_network(cur_id))
+        kv(s, "ip_address", cur_ip, sizeof cur_ip);
 }
 
 static void draw_status(void) {
     char line[200], fit[200];
     if (wifi_off) snprintf(line, sizeof line, "Wi-Fi is off");
-    else if (strcmp(cur_state, "COMPLETED") == 0)
-        snprintf(line, sizeof line, "Connected to %s%s%s", cur_ssid, cur_ip[0] ? "   " : "", cur_ip);
+    else if (strcmp(cur_state, "COMPLETED") == 0) {
+        if (cur_ip[0]) snprintf(line, sizeof line, "%s   %s", cur_ip, cur_ssid);
+        else snprintf(line, sizeof line, "Getting an address: %s", cur_ssid);
+    }
     else if (cur_state[0] == 0) snprintf(line, sizeof line, "Wi-Fi isn't running");
     else snprintf(line, sizeof line, "Not connected");
     fill(0, STATUS_Y, W, 60, WHITE);
@@ -185,15 +190,14 @@ static void draw_list(const char *note) {
     if (!nnets) { text_center(&f_ui, 40, W / 2, LIST_Y + 60, "No networks found", 0x40); return; }
     for (int i = 0; i < nnets && i < list_rows(); i++) {
         rect r = row_rect(i);
-        char name[120], fit[120], right[64];
+        char fit[120], right[64];
         int bars = nets[i].signal > -55 ? 4 : nets[i].signal > -65 ? 3 : nets[i].signal > -75 ? 2 : 1;
         int current = strcmp(cur_state, "COMPLETED") == 0 && strcmp(cur_ssid, nets[i].ssid) == 0;
         snprintf(right, sizeof right, "%s%s", current ? "connected   " : nets[i].saved_id >= 0 ? "saved   " : "", nets[i].secure ? "locked" : "open");
         int bx = r.x + r.w - 52, by = r.y + 74;
         for (int k = 0; k < 4; k++) rrect_fill(bx + k * 13, by - 10 - k * 8, 9, 10 + k * 8, 2, k < bars ? BLACK : 0xC8);
         int rw = text_width(&f_ui, 30, right);
-        snprintf(name, sizeof name, "%s", nets[i].ssid);
-        text_fit(current ? &f_ui_bold : &f_ui, 44, name, r.w - rw - 110, fit, sizeof fit);
+        text_fit(current ? &f_ui_bold : &f_ui, 44, nets[i].ssid, r.w - rw - 110, fit, sizeof fit);
         text(current ? &f_ui_bold : &f_ui, 44, r.x + 8, r.y + 30, fit, BLACK);
         text(&f_ui, 30, bx - 24 - rw, r.y + 40, right, 0x50);
         fill(r.x, r.y + r.h - 2, r.w, 2, 0xA0);
@@ -209,8 +213,19 @@ static void draw_page(const char *note) {
 }
 
 static void update_status(void) {
+    char ssid[sizeof cur_ssid], ip[sizeof cur_ip], state[sizeof cur_state];
+    strcpy(ssid, cur_ssid);
+    strcpy(ip, cur_ip);
+    strcpy(state, cur_state);
     read_status();
+    int link_changed = strcmp(ssid, cur_ssid) ||
+        ((strcmp(state, "COMPLETED") == 0) != (strcmp(cur_state, "COMPLETED") == 0));
+    if (!link_changed && !strcmp(ip, cur_ip) && !strcmp(state, cur_state)) return;
     draw_status();
+    if (link_changed && !wifi_off) {
+        draw_list(0);
+        refresh(0, LIST_Y - 20, W, H - LIST_Y + 20, WF_GC16, 0, 0);
+    }
     refresh(0, STATUS_Y, W, 60, WF_GC16, 0, 0);
 }
 
@@ -229,28 +244,25 @@ static void do_scan(void) {
     refresh(0, STATUS_Y, W, H - STATUS_Y, WF_GC16, 0, 0);
 }
 
-static void renew_dhcp(void) {
-    FILE *f = fopen(UDHCPC_PID, "r");
-    int pid = 0;
-    if (f) { if (fscanf(f, "%d", &pid) != 1) pid = 0; fclose(f); }
-    if (pid > 0) kill(pid, SIGUSR1);
+static int connected_to(const char *id) {
+    return !strcmp(cur_id, id) && !strcmp(cur_state, "COMPLETED");
 }
 
-/* Waits for the link and an address, showing progress. Returns 1 when connected. */
-static int wait_connected(const char *ssid) {
+/* Wait for the selected network, then give its DHCP client time to get an
+ * address. Keep the saved network if association succeeds but DHCP is slow. */
+static int wait_connected(const char *id, const char *ssid) {
     char msg[160];
     snprintf(msg, sizeof msg, "Connecting to %s...", ssid);
     toast(msg);
     for (int i = 0; i < 40; i++) {
         usleep(500000);
         read_status();
-        if (strcmp(cur_state, "COMPLETED") == 0) break;
+        if (connected_to(id)) break;
     }
-    if (strcmp(cur_state, "COMPLETED") != 0) return 0;
-    toast("Getting an address...");
-    renew_dhcp();
-    for (int i = 0; i < 30 && !cur_ip[0]; i++) { usleep(500000); read_status(); }
-    return 1;
+    if (!connected_to(id)) return 0;
+    if (!cur_ip[0]) toast("Getting an address...");
+    for (int i = 0; i < 30 && connected_to(id) && !cur_ip[0]; i++) { usleep(500000); read_status(); }
+    return connected_to(id);
 }
 
 static void connect_to(net *n) {
@@ -286,8 +298,7 @@ static void connect_to(net *n) {
     } else {
         snprintf(id, sizeof id, "%d", n->saved_id);
     }
-    wpa("select_network", id, 0, 0);
-    int ok = wait_connected(n->ssid);
+    int ok = !strncmp(wpa("select_network", id, 0, 0), "OK\n", 3) && wait_connected(id, n->ssid);
     if (ok) {
         wpa("enable_network", "all", 0, 0); /* select_network disables the others */
         wpa("save_config", 0, 0, 0);
@@ -295,9 +306,11 @@ static void connect_to(net *n) {
         wpa("remove_network", id, 0, 0);
         wpa("enable_network", "all", 0, 0);
     }
+    int secure = n->secure;
     read_scan();
+    read_status();
     draw_page(0);
-    if (!ok) { toast(fresh && n->secure ? "Couldn't connect. Wrong password?" : "Couldn't connect"); sleep(2); draw_page(0); }
+    if (!ok) { toast(fresh && secure ? "Couldn't connect. Wrong password?" : "Couldn't connect"); sleep(2); draw_page(0); }
 }
 
 static void forget_current(void) {
@@ -342,10 +355,10 @@ int main(void) {
     if (!wifi_off) do_scan();
     time_t last = time(0);
     for (;;) {
-        event e = input_wait(5000);
+        event e = input_wait(STATUS_POLL_MS);
         if (e.type == EV_POWER) return 0;
         if (e.type == EV_NONE) {
-            if (time(0) - last >= 5) { update_status(); last = time(0); }
+            if (!wifi_off && time(0) != last) { update_status(); last = time(0); }
             continue;
         }
         if (e.type == EV_DOWN) {

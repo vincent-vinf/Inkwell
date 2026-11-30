@@ -1,0 +1,48 @@
+#!/bin/sh
+# Serialized by wpa_cli -a. Never carry an IPv4 lease across associations.
+[ "$1" = wlan0 ] || exit 0
+case "$2" in CONNECTED|DISCONNECTED) ;; *) exit 0 ;; esac
+run=${WIFI_RUN_DIR:-/run}
+off=${WIFI_OFF_FLAG:-/mnt/us/linux/wifi.off}
+pidfile=$run/udhcpc.wlan0.pid
+network=$run/wifi-dhcp.network
+rm -f "$network"
+
+# Stop the old client before flushing: its lease callback might still be
+# configuring the interface. Do not signal a reused or invalid PID.
+read -r pid 2>/dev/null < "$pidfile" || pid=
+case "$pid" in ''|*[!0-9]*) pid=0 ;; esac
+is_client() {
+    [ "$pid" -gt 1 ] || return 1
+    read -r process name state rest 2>/dev/null < "/proc/$pid/stat" &&
+        [ "$name" = '(udhcpc)' ] && [ "$state" != Z ]
+}
+if is_client; then
+    kill "$pid" 2>/dev/null || :
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        is_client || break
+        sleep 0.1
+    done
+    is_client && exit 1
+fi
+rm -f "$pidfile"
+# Also clear explicit DHCP routes; flushing addresses only removes the
+# connected subnet route. Never touch the USB interface or its routes.
+ip -4 addr flush dev wlan0 || exit 1
+ip -4 route flush dev wlan0 || exit 1
+[ "$2" = CONNECTED ] && [ ! -e "$off" ] || exit 0
+case "${WPA_ID:-}" in ''|*[!0-9]*) exit 1 ;; esac
+# Readers use this marker to reject addresses from the previous network.
+printf '%s\n' "$WPA_ID" > "$network" || exit 1
+# Keep one PID across acquisition and renewal. Wait only for the PID file,
+# not for DHCP replies, so the next link event can cancel acquisition.
+udhcpc -i wlan0 -f -S -t 3 -T 1 -A 3 -p "$pidfile" </dev/null &
+child=$!
+for i in 1 2 3 4 5 6 7 8 9 10; do
+    read -r pid 2>/dev/null < "$pidfile" && [ "$pid" = "$child" ] && exit 0
+    kill -0 "$child" 2>/dev/null || break
+    sleep 0.1
+done
+kill "$child" 2>/dev/null || :
+rm -f "$network"
+exit 1

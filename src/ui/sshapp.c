@@ -5,6 +5,7 @@
  * ssh-wifi copies it into /etc/shadow. The main SSH server (ports 22 and
  * 2222) is separate and still takes keys only. */
 #include "ui.h"
+#include "wifi_lease.h"
 #include <arpa/inet.h>
 #include <crypt.h>
 #include <net/if.h>
@@ -101,7 +102,7 @@ static void read_state(void) {
     awake = flag(SSH_AWAKE_FLAG);
     pw = has_password();
     keys = key_count();
-    if (ip_of("wlan0", ip)) ip[0] = 0;
+    if (!wifi_lease_active() || ip_of("wlan0", ip)) ip[0] = 0;
 }
 
 static void card_row(int y, const char *k, const char *v, unsigned char ink) {
@@ -261,11 +262,11 @@ int main(void) {
     draw_page();
     time_t last = time(0);
     for (;;) {
-        event e = input_wait(5000);
+        event e = input_wait(1000);
         if (e.type == EV_POWER) return 0;
         if (e.type == EV_NONE) {
             /* Wi-Fi may join or change address while the page is open. */
-            if (time(0) - last >= 5) {
+            if (time(0) != last) {
                 char old[32];
                 int was = on;
                 strcpy(old, ip);

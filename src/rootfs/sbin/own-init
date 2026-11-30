@@ -68,9 +68,11 @@ bat_status() {
         [ -f $WIFI ] || printf 'ctrl_interface=/run/wpa_supplicant\nupdate_config=1\n' > $WIFI
         grep -q '^ctrl_interface=' $WIFI || sed -i '1i ctrl_interface=/run/wpa_supplicant' $WIFI
         grep -q '^update_config=' $WIFI || sed -i '1a update_config=1' $WIFI
-        wpa_supplicant -B -i wlan0 -D nl80211 -c $WIFI -P /run/wpa_supplicant.pid
+        # Wait for the DHCP event listener to attach before associating,
+        # otherwise an early connection to a saved network can be missed.
+        wpa_supplicant -B -W -i wlan0 -D nl80211 -c $WIFI -P /run/wpa_supplicant.pid
+        wpa_cli -p /run/wpa_supplicant -i wlan0 -B -P /run/wpa-cli-wlan0.pid -a /usr/local/bin/wifi-dhcp
         [ -f /mnt/us/linux/wifi.off ] && wpa_cli -p /run/wpa_supplicant -i wlan0 disconnect >/dev/null
-        udhcpc -i wlan0 -b -S -p /run/udhcpc.wlan0.pid
     fi
 ) &
 
@@ -142,7 +144,7 @@ while :; do
 done
 
 splash "$(case $rc in 12) echo "powered off" ;; 10) echo "off to the Kindle UI" ;; *) echo "restarting" ;; esac)"
-for f in /run/dropbear.pid /run/wpa_supplicant.pid /run/udhcpc.wlan0.pid; do
+for f in /run/dropbear.pid /run/wpa-cli-wlan0.pid /run/wpa_supplicant.pid /run/udhcpc.wlan0.pid; do
     [ -f $f ] && kill "$(cat $f)" 2>/dev/null
 done
 killall udhcpd 2>/dev/null
