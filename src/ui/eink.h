@@ -509,8 +509,11 @@ static int coalesce_moves; /* opt in only for gestures that need the latest samp
 /* Idle sleep. ui.h points idle_hook at a function that shows the sleep
  * screen and suspends, so every app sleeps after IDLE_SECS without a touch.
  * Apps that are busy without touches (a terminal printing, Quill writing)
- * call idle_touch() to stay awake. */
+ * call idle_touch() to stay awake. An app that reads for longer can define
+ * IDLE_SECS before including ui.h. */
+#ifndef IDLE_SECS
 #define IDLE_SECS (15 * 60)
+#endif
 static time_t last_input;
 static void (*idle_hook)(void);
 static void idle_touch(void) { last_input = time(0); }
