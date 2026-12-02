@@ -82,6 +82,11 @@ int main(int argc, char **argv) {
     unsigned han_bold = sample("**中文普通正文墨水屏**", &bold_han_h);
     printf("Latin ink: %u regular / %u bold; height %d / %d px\n", en, en_bold, en_h, bold_en_h);
     printf("Han ink: %u regular / %u bold; height %d / %d px\n", han, han_bold, han_h, bold_han_h);
+    /* Symbols come from the monochrome fallback face, never a blank gap. */
+    int tick_h, arrow_h;
+    unsigned tick = sample("✅", &tick_h);
+    unsigned arrow = sample("→", &arrow_h);
+    printf("Symbol ink: check mark %u (%d px), arrow %u (%d px)\n", tick, tick_h, arrow, arrow_h);
     if (page > doc.pages) { fprintf(stderr, "Document has %d pages\n", doc.pages); return 2; }
     memset(fb, WHITE, PITCH * H);
     header("Markdown");
@@ -98,8 +103,9 @@ int main(int argc, char **argv) {
     int centered = !check || check_table_padding();
     free(fb);
     if (!centered) { fputs("Expected centered ink in table header and body\n", stderr); return 1; }
-    if (check && !(en * 110 < en_bold * 100 && han * 115 < han_bold * 100 && han_h >= en_h)) {
-        fputs("Expected visible bold hierarchy in both scripts and Han glyphs at least as tall as Latin\n", stderr);
+    if (check && !(en * 110 < en_bold * 100 && han * 115 < han_bold * 100 && han_h >= en_h && tick > 5000 && arrow > 2000)) {
+        fputs("Expected visible bold hierarchy in both scripts, Han glyphs at least as tall as Latin,"
+              " and symbols drawn from the fallback face\n", stderr);
         return 1;
     }
     return 0;

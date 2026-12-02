@@ -302,6 +302,9 @@ static font f_serif_italic = {.file = "Cormorant-Italic.ttf"};
 static font f_hand = {.file = "Caveat-Medium.ttf"};
 static font f_mono = {.file = "JetBrainsMono-Regular.ttf"};
 static font f_chess = {.file = "DejaVuSans-Chess.ttf"}; /* only the twelve chess symbols */
+/* Monochrome symbols for the check marks, arrows and faces no text face has.
+ * Colour emoji would be bitmaps, so the black-and-white set is deliberate. */
+static font f_symbol = {.file = "NotoEmoji-Medium.ttf"};
 #ifndef FONT_DIR /* a host build can point this at fonts/ to draw screens off the device */
 #define FONT_DIR "/usr/share/fonts/inkwell/"
 #endif
@@ -340,17 +343,28 @@ typedef struct { const font *f; int px, c, w, h, ox, oy, adv; unsigned char *bm;
 #define GLYPH_CACHE 2048
 static glyph glyph_cache[GLYPH_CACHE];
 
+static int symbol_codepoint(int c) {
+    return (c >= 0x2190 && c <= 0x2BFF) || (c >= 0x1F000 && c <= 0x1FAFF) || c == 0x20E3;
+}
+
+/* Joiners and variation selectors only modify the glyph before them. */
+static int combining_symbol(int c) {
+    return (c >= 0xFE00 && c <= 0xFE0F) || c == 0x200D;
+}
+
 static const glyph *glyph_get(font *f, int px, int c) {
     use(f);
+    const int missing = !stbtt_FindGlyphIndex(&f->info, c);
+    /* Symbols missing from the text face come from the monochrome set, so a
+     * check mark in a sentence stays a check mark instead of a gap. */
+    if (missing && f != &f_symbol && symbol_codepoint(c)) return glyph_get(&f_symbol, px, c);
     unsigned hsh = ((unsigned)(size_t)f * 31u + (unsigned)px * 131u + (unsigned)c * 2654435761u) % GLYPH_CACHE;
     glyph *g = &glyph_cache[hsh];
     if (g->bm && g->f == f && g->px == px && g->c == c) return g;
     if (g->bm) stbtt_FreeBitmap(g->bm, 0);
     g->f = f; g->px = px; g->c = c;
-    /* None of the fonts has emoji. Leave them out instead of drawing a box,
-     * with the joiners and variation selectors that build them. */
-    int emoji = (c >= 0x1F000 && c <= 0x1FAFF) || (c >= 0x2600 && c <= 0x27BF) || (c >= 0xFE00 && c <= 0xFE0F) || c == 0x200D;
-    if (emoji && !stbtt_FindGlyphIndex(&f->info, c)) {
+    /* Leave out what the symbol set lacks too: a box reads worse than a gap. */
+    if (missing && (f == &f_symbol || combining_symbol(c) || (c >= 0x1F000 && c <= 0x1FAFF) || (c >= 0x2600 && c <= 0x27BF))) {
         g->adv = g->w = g->h = 0;
         g->bm = calloc(1, 1);
         return g;
