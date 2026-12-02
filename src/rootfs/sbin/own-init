@@ -71,7 +71,15 @@ bat_status() {
         # Wait for the DHCP event listener to attach before associating,
         # otherwise an early connection to a saved network can be missed.
         wpa_supplicant -B -W -i wlan0 -D nl80211 -c $WIFI -P /run/wpa_supplicant.pid
-        wpa_cli -p /run/wpa_supplicant -i wlan0 -B -P /run/wpa-cli-wlan0.pid -a /usr/local/bin/wifi-dhcp
+        listener=
+        for i in 1 2 3 4 5 6 7 8 9 10; do
+            if wpa_cli -p /run/wpa_supplicant -i wlan0 -B -P /run/wpa-cli-wlan0.pid \
+                    -a /usr/local/bin/wifi-dhcp 2>/dev/null; then listener=1; break; fi
+            sleep 0.5
+        done
+        # Without the listener nothing would start DHCP, so keep the plain
+        # client as a fallback. It renews the lease it obtained by itself.
+        [ -n "$listener" ] || udhcpc -i wlan0 -b -S -p /run/udhcpc.wlan0.pid
         [ -f /mnt/us/linux/wifi.off ] && wpa_cli -p /run/wpa_supplicant -i wlan0 disconnect >/dev/null
     fi
 ) &
