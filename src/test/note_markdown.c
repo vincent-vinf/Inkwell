@@ -89,6 +89,16 @@ static void mixed_language_wrapping(void) {
         assert(first != 0xff09 && first != 0xff0c && first != 0x3002);
     }
     note_md_free(&doc);
+
+    /* A long URL after a two-character Chinese word must not split the word.
+     * The sentence comma is the preferred break, so the URL starts line 2. */
+    const char url[] = "暂停，https://github.com/mlcommons/training_results_v6.0";
+    assert(!note_md_layout(&doc, url, strlen(url), 90, 240, measure, 0));
+    assert(doc.lines[0].count == 3);
+    assert(doc.cells[doc.lines[0].first].cp == 0x6682);
+    assert(doc.cells[doc.lines[0].first + 2].cp == 0xff0c);
+    assert(doc.lines[1].first == 3 && doc.cells[3].cp == 'h');
+    note_md_free(&doc);
 }
 
 static void tables(void) {

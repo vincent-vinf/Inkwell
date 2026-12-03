@@ -114,6 +114,19 @@ static int opening_punctuation(unsigned cp) {
     }
 }
 
+/* Break after a Chinese sentence mark, not before it. This also gives a
+ * wrapped URL a clean starting point instead of splitting the preceding
+ * Chinese word at the only Han boundary before the URL. ASCII dots are
+ * excluded so a URL does not become a chain of one-character lines. */
+static int sentence_punctuation(unsigned cp) {
+    switch (cp) {
+    case 0x2026: case 0x3001: case 0x3002: case 0xff01: case 0xff0c:
+    case 0xff1a: case 0xff1b: case 0xff1f:
+        return 1;
+    default: return 0;
+    }
+}
+
 static wrapped wrap_line(const note_md_cell *cells, size_t first, size_t limit, int available, int code) {
     size_t j = first;
     int w = 0;
@@ -131,6 +144,9 @@ static wrapped wrap_line(const note_md_cell *cells, size_t first, size_t limit, 
                        (east_asian_letter(prev) || east_asian_letter(c.cp))) {
                 /* Prefer the last fitting Han boundary over an earlier
                  * space; boundaries inside a Latin word are not preferred. */
+                brk = (wrapped){j, j, w};
+            } else if (sentence_punctuation(prev) && !opening_punctuation(c.cp) &&
+                       !closing_punctuation(c.cp)) {
                 brk = (wrapped){j, j, w};
             }
         }
