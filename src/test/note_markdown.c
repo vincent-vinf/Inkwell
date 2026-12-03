@@ -22,7 +22,7 @@ static void structure(void) {
         note_md_line l = doc.lines[i];
         assert(l.y >= 0 && l.y + l.height <= 250);
         if (i && l.page != doc.lines[i - 1].page) assert(l.y == 0);
-        nested |= l.x == 64 && l.count && doc.cells[l.first].cp == 0x00B7;
+        nested |= l.x == 64 && l.count;
         ordered |= l.x == 32 && l.count && doc.cells[l.first].cp == '3';
         quote |= !!(l.decoration & NOTE_MD_QUOTE);
         rule |= !!(l.decoration & NOTE_MD_RULE);

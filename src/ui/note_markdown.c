@@ -419,7 +419,7 @@ static int enter_block(MD_BLOCKTYPE t, void *detail, void *ctx) {
             char mark[24];
             snprintf(mark, sizeof mark, "%u. ", l->list[d].next++);
             for (const char *p = mark; *p; p++) if (append(l, *p)) return -1;
-        } else if (append(l, 0x00B7) || append(l, ' ')) return -1;
+        } else if (append(l, ' ') || append(l, ' ') || append(l, ' ')) return -1;
         l->hanging = 0;
         for (size_t i = first; i < l->ncells; i++) l->hanging += l->doc.cells[i].advance;
         break;
