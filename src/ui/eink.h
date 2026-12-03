@@ -301,6 +301,11 @@ static font f_serif_bold = {.file = "Cormorant-Bold.ttf"};
 static font f_serif_italic = {.file = "Cormorant-Italic.ttf"};
 static font f_hand = {.file = "Caveat-Medium.ttf"};
 static font f_mono = {.file = "JetBrainsMono-Regular.ttf"};
+/* Han characters are not in the Latin display faces. Noto Sans SC is the
+ * fallback for every face, so app labels, Wi-Fi names and titles can be
+ * Chinese without replacing the Latin typography or breaking mono spacing. */
+static font f_cjk = {.file = "NotoSansSC-Medium.otf"};
+static font f_cjk_bold = {.file = "NotoSansSC-Bold.otf"};
 static font f_chess = {.file = "DejaVuSans-Chess.ttf"}; /* only the twelve chess symbols */
 /* Monochrome symbols for the check marks, arrows and faces no text face has.
  * Colour emoji would be bitmaps, so the black-and-white set is deliberate. */
@@ -347,6 +352,17 @@ static int symbol_codepoint(int c) {
     return (c >= 0x2190 && c <= 0x2BFF) || (c >= 0x1F000 && c <= 0x1FAFF) || c == 0x20E3;
 }
 
+/* Han, kana, Hangul and the full-width punctuation that travels with them. */
+static int cjk_codepoint(int c) {
+    return (c >= 0x2E80 && c <= 0x9FFF) || (c >= 0xAC00 && c <= 0xD7AF) ||
+           (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFF01 && c <= 0xFF60) ||
+           (c >= 0xFFE0 && c <= 0xFFE6);
+}
+
+static font *cjk_fallback(font *f) {
+    return f == &f_ui_bold || f == &f_heavy || f == &f_serif_bold ? &f_cjk_bold : &f_cjk;
+}
+
 /* Joiners and variation selectors only modify the glyph before them. */
 static int combining_symbol(int c) {
     return (c >= 0xFE00 && c <= 0xFE0F) || c == 0x200D;
@@ -358,6 +374,12 @@ static const glyph *glyph_get(font *f, int px, int c) {
     /* Symbols missing from the text face come from the monochrome set, so a
      * check mark in a sentence stays a check mark instead of a gap. */
     if (missing && f != &f_symbol && symbol_codepoint(c)) return glyph_get(&f_symbol, px, c);
+    /* Missing Han text is drawn by Noto instead of becoming a gap. Keep the
+     * fallback off the fallback faces themselves to avoid a recursive draw. */
+    if (missing && cjk_codepoint(c) && f != &f_cjk && f != &f_cjk_bold && f != &f_symbol) {
+        font *fb = use(cjk_fallback(f));
+        if (stbtt_FindGlyphIndex(&fb->info, c)) return glyph_get(fb, px, c);
+    }
     unsigned hsh = ((unsigned)(size_t)f * 31u + (unsigned)px * 131u + (unsigned)c * 2654435761u) % GLYPH_CACHE;
     glyph *g = &glyph_cache[hsh];
     if (g->bm && g->f == f && g->px == px && g->c == c) return g;

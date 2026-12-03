@@ -82,11 +82,17 @@ static void line_feed(void) {
 }
 
 static void put_char(int c) {
-    if (wrap_pending) { cx = 0; line_feed(); wrap_pending = 0; }
+    /* A Han, kana or Hangul glyph occupies two terminal columns. Keep the
+     * grid cell count in sync so a following character does not overlap it. */
+    int width = cjk_codepoint(c) ? 2 : 1;
+    if (wrap_pending || cx + width > cols) { cx = 0; line_feed(); wrap_pending = 0; }
+    if (grid[cy][cx].c == 0 && cx > 0) grid[cy][cx - 1] = (cell){' ', 0};
     grid[cy][cx] = (cell){c, (unsigned char)attr};
+    if (width == 2 && cx + 1 < cols) grid[cy][cx + 1] = (cell){0, (unsigned char)attr};
     dirty_row[cy] = 1;
-    if (cx == cols - 1) wrap_pending = 1;
-    else cx++;
+    cx += width;
+    if (cx >= cols) { cx = cols - 1; wrap_pending = 1; }
+    else wrap_pending = 0;
 }
 
 static void reset_term(void) {
@@ -218,7 +224,11 @@ static void feed(unsigned char ch) {
         if (ch == 27) { state = S_ESC; return; }
         if (ch == '\r') { dirty_row[cy] = 1; cx = 0; wrap_pending = 0; return; }
         if (ch == '\n' || ch == 11 || ch == 12) { line_feed(); wrap_pending = 0; return; }
-        if (ch == 8) { if (cx > 0) cx--; wrap_pending = 0; dirty_row[cy] = 1; return; }
+        if (ch == 8) {
+            if (cx > 0) cx--;
+            if (cx > 0 && grid[cy][cx].c == 0) cx--;
+            wrap_pending = 0; dirty_row[cy] = 1; return;
+        }
         if (ch == '\t') { int t = (cx / 8 + 1) * 8; move_to(cy, t < cols ? t : cols - 1); return; }
         if (ch < 32 || ch == 127) return;
         if (ch >= 0xF0) { utf_cp = ch & 7; utf_left = 3; return; }
